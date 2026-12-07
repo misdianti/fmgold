@@ -39,6 +39,8 @@ jobs:
         run: xvfb-run -a python scrape.py
 
       - name: Commit data
+        
+      - name: Commit data
         run: |
           git config user.name "gold-bot"
           git config user.email "gold-bot@users.noreply.github.com"
@@ -52,6 +54,29 @@ jobs:
 
           git commit -m "Update harga emas"
 
-          git pull --rebase origin main
+          git fetch origin main
+
+          if ! git rebase origin/main; then
+            echo "Menyelesaikan konflik file harga dengan hasil scraping terbaru..."
+
+            CONFLICTS=$(git diff --name-only --diff-filter=U)
+
+            for file in $CONFLICTS; do
+              case "$file" in
+                data/*.json)
+                  git checkout --theirs -- "$file"
+                  git add "$file"
+                  ;;
+                *)
+                  echo "Konflik di luar file harga: $file"
+                  git rebase --abort
+                  exit 1
+                  ;;
+              esac
+            done
+
+            GIT_EDITOR=true git rebase --continue
+          fi
 
           git push origin main
+
