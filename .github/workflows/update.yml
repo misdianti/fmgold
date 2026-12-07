@@ -3,7 +3,8 @@ name: Update harga emas
 
 on:
   schedule:
-    - cron: "0 20 * * *" # 03:00 WIB
+    - cron: "30 20 * * *" # 03:30 WIB
+    - cron: "30 01 * * *" # 08:30 WIB
   workflow_dispatch:
 
 concurrency:
@@ -21,27 +22,32 @@ jobs:
       - name: Catat pemicu dan waktu mulai
         run: echo "event=${{ github.event_name }} jadwal='${{ github.event.schedule }}' mulai=$(date -u +%FT%TZ)"
 
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - name: Setup Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - run: pip install beautifulsoup4 playwright
+      - name: Install dependencies
+        run: pip install beautifulsoup4 playwright
 
-      - run: sudo apt-get install -y xvfb
+      - name: Install virtual display
+        run: sudo apt-get install -y xvfb
 
-      - name: Scrape (Google Chrome bawaan + layar virtual)
+      - name: Scrape harga emas
         env:
           BROWSER_CHANNEL: chrome
         run: xvfb-run -a python scrape.py
 
       - name: Commit data
-        
-      - name: Commit data
+        shell: bash
         run: |
+          set -e
+
           git config user.name "gold-bot"
           git config user.email "gold-bot@users.noreply.github.com"
 
@@ -57,9 +63,14 @@ jobs:
           git fetch origin main
 
           if ! git rebase origin/main; then
-            echo "Menyelesaikan konflik file harga dengan hasil scraping terbaru..."
+            echo "Memeriksa konflik..."
 
             CONFLICTS=$(git diff --name-only --diff-filter=U)
+
+            if [ -z "$CONFLICTS" ]; then
+              git rebase --abort
+              exit 1
+            fi
 
             for file in $CONFLICTS; do
               case "$file" in
@@ -68,7 +79,7 @@ jobs:
                   git add "$file"
                   ;;
                 *)
-                  echo "Konflik di luar file harga: $file"
+                  echo "Konflik di luar data JSON: $file"
                   git rebase --abort
                   exit 1
                   ;;
@@ -79,4 +90,3 @@ jobs:
           fi
 
           git push origin main
-
