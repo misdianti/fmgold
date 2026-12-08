@@ -3,8 +3,7 @@ name: Update harga emas
 
 on:
   schedule:
-    - cron: "30 20 * * *" # 03:30 WIB
-    - cron: "30 01 * * *" # 08:30 WIB
+    - cron: "30 21 * * *" # 04:30 WIB
   workflow_dispatch:
 
 concurrency:
