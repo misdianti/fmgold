@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 from bs4 import BeautifulSoup
@@ -24,6 +25,8 @@ G24_REQUIRED = [1, 2, 5, 10, 25, 50]  # Galeri 24 tidak menjual batangan 3 gram
 WIB = dt.timezone(dt.timedelta(hours=7))
 MAX_HISTORY = 400
 MAX_DAILY_JUMP = 0.15
+ATTEMPTS = 3
+RETRY_DELAY = 30  # detik, dikalikan nomor percobaan
 ROW_SELECTOR = "div.border-bottom-grey-2"
 HEADER_SELECTOR = "div.header-bg"
 MONTHS = {m: i + 1 for i, m in enumerate(
@@ -118,29 +121,39 @@ def fetch_all():
         from playwright.sync_api import sync_playwright
     except ImportError:
         raise SystemExit("playwright belum terpasang: pip3 install playwright && python3 -m playwright install chromium")
+    def antam(page):
+        page.goto(ANTAM_URL, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_selector(ROW_SELECTOR, timeout=45000)
+        page.wait_for_timeout(1500)
+        return page.content()
+
+    def galeri24(page):
+        page.goto(G24_URL, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_function(
+            "document.body && document.body.innerText.includes('Harga GALERI 24')", timeout=45000)
+        page.wait_for_timeout(1000)
+        return page.inner_text("body")
+
     pages, errors = {}, {}
     with sync_playwright() as p:
-        browser = p.chromium.launch(
-            channel=os.environ.get("BROWSER_CHANNEL") or None,
-            headless=os.environ.get("HEADLESS") == "1",
-        )
-        page = browser.new_page(locale="id-ID")
-        try:
-            page.goto(ANTAM_URL, wait_until="domcontentloaded", timeout=60000)
-            page.wait_for_selector(ROW_SELECTOR, timeout=45000)
-            page.wait_for_timeout(1500)
-            pages["antam"] = page.content()
-        except Exception:
-            errors["antam"] = f"Halaman Antam tidak termuat. TITLE={page.title()!r}"
-        try:
-            page.goto(G24_URL, wait_until="domcontentloaded", timeout=60000)
-            page.wait_for_function(
-                "document.body && document.body.innerText.includes('Harga GALERI 24')", timeout=45000)
-            page.wait_for_timeout(1000)
-            pages["galeri24"] = page.inner_text("body")
-        except Exception:
-            errors["galeri24"] = f"Halaman Galeri 24 tidak termuat. TITLE={page.title()!r}"
-        browser.close()
+        for name, load in (("antam", antam), ("galeri24", galeri24)):
+            for attempt in range(1, ATTEMPTS + 1):
+                # browser baru tiap percobaan supaya cookie dari halaman yang diblokir tidak terbawa
+                browser = p.chromium.launch(
+                    channel=os.environ.get("BROWSER_CHANNEL") or None,
+                    headless=os.environ.get("HEADLESS") == "1",
+                )
+                page = browser.new_page(locale="id-ID")
+                try:
+                    pages[name] = load(page)
+                    break
+                except Exception:
+                    errors[name] = f"Halaman tidak termuat setelah {attempt} percobaan. TITLE={page.title()!r}"
+                    print(f"{name}: percobaan {attempt} gagal, TITLE={page.title()!r}", flush=True)
+                finally:
+                    browser.close()
+                if attempt < ATTEMPTS:
+                    time.sleep(RETRY_DELAY * attempt)
     return pages, errors
 
 
@@ -174,21 +187,24 @@ def main():
         pages, errors = fetch_all()
     jobs = [("antam", parse_antam, DATA / "prices.json", ANTAM_URL),
             ("galeri24", parse_galeri24, DATA / "galeri24.json", G24_URL)]
-    saved = 0
+    stale = []
+    today = dt.datetime.now(WIB).date().isoformat()
     for name, parser, path, url in jobs:
-        if name not in pages:
-            if name in errors:
-                print(f"::warning::{name}: {errors[name]}")
-            continue
-        try:
-            prices, source_date = parser(pages[name])
-            save(path, url, prices, source_date)
-            print("OK", name, prices, source_date or "")
-            saved += 1
-        except ScrapeError as e:
-            print(f"::warning::{name}: {e}")
-    if saved == 0:
-        raise SystemExit("Tidak ada sumber yang berhasil diambil")
+        if name in pages:
+            try:
+                prices, source_date = parser(pages[name])
+                save(path, url, prices, source_date)
+                print("OK", name, prices, source_date or "")
+                continue
+            except ScrapeError as e:
+                errors[name] = str(e)
+        if name in errors:
+            print(f"::warning::{name}: {errors[name]}")
+            history = json.loads(path.read_text())["history"] if path.exists() else []
+            if not history or history[-1]["date"] != today:
+                stale.append(name)
+    if stale:
+        raise SystemExit(f"Harga hari ini belum didapat: {', '.join(stale)}")
 
 
 if __name__ == "__main__":
