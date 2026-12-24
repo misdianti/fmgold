@@ -2,8 +2,9 @@
 """Ambil harga emas 1-50 gram dari dua sumber dan simpan dengan riwayat harian:
   1. Antam, harga dasar     : logammulia.com/harga-emas  -> data/prices.json
   2. Galeri 24, harga jual  : galeri24.co.id/harga-emas  -> data/galeri24.json
+  3. Antam, buyback per gram: logammulia.com (beranda)    -> data/buyback.json
 
-Pakai:  python3 scrape.py                       (buka browser, ambil kedua halaman)
+Pakai:  python3 scrape.py                       (buka browser, ambil semua halaman)
         python3 scrape.py antam.html [g24.txt]  (uji dengan file yang sudah disimpan)
 Env:    HEADLESS=1 tanpa jendela, BROWSER_CHANNEL=chrome untuk memakai Google Chrome terpasang
 """
@@ -19,6 +20,7 @@ from bs4 import BeautifulSoup
 
 ANTAM_URL = "https://logammulia.com/harga-emas"
 G24_URL = "https://galeri24.co.id/harga-emas"
+BUYBACK_URL = "https://logammulia.com/"
 DATA = Path(__file__).parent / "data"
 WEIGHTS = [1, 2, 3, 5, 10, 25, 50]
 G24_REQUIRED = [1, 2, 5, 10, 25, 50]  # Galeri 24 tidak menjual batangan 3 gram
@@ -115,6 +117,24 @@ def parse_galeri24(text):
     return out, source_date
 
 
+# ---------- Buyback Antam (beranda logammulia.com) ----------
+# Di situs itu "Harga Jual Emas" = harga yang diterima saat menjual emas ke Antam (buyback).
+BUYBACK_RE = re.compile(r"Harga Jual Emas\s+Rp\s*([\d.,]+)\s*/\s*gr", re.I)
+BUYBACK_DATE = re.compile(r"Terakhir diperbarui:\s*\w+,\s*(\d{1,2})\s+(\w+)\s+(\d{4})", re.I)
+
+
+def parse_buyback(text):
+    m = BUYBACK_RE.search(text)
+    price = to_int(m.group(1)) if m else None
+    if not price or price < 100_000:
+        raise ScrapeError("Harga buyback Antam tidak ditemukan")
+    source_date = None
+    d = BUYBACK_DATE.search(text)
+    if d and d.group(2).lower() in MONTHS:
+        source_date = dt.date(int(d.group(3)), MONTHS[d.group(2).lower()], int(d.group(1))).isoformat()
+    return {"1": price}, source_date
+
+
 # ---------- Ambil halaman ----------
 def fetch_all():
     try:
@@ -134,9 +154,15 @@ def fetch_all():
         page.wait_for_timeout(1000)
         return page.inner_text("body")
 
+    def buyback(page):
+        page.goto(BUYBACK_URL, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_function(
+            "document.body && /Harga Jual Emas\\s+Rp/i.test(document.body.innerText)", timeout=45000)
+        return page.inner_text("body")
+
     pages, errors = {}, {}
     with sync_playwright() as p:
-        for name, load in (("antam", antam), ("galeri24", galeri24)):
+        for name, load in (("antam", antam), ("galeri24", galeri24), ("buyback", buyback)):
             for attempt in range(1, ATTEMPTS + 1):
                 # browser baru tiap percobaan supaya cookie dari halaman yang diblokir tidak terbawa
                 browser = p.chromium.launch(
@@ -186,7 +212,8 @@ def main():
     else:
         pages, errors = fetch_all()
     jobs = [("antam", parse_antam, DATA / "prices.json", ANTAM_URL),
-            ("galeri24", parse_galeri24, DATA / "galeri24.json", G24_URL)]
+            ("galeri24", parse_galeri24, DATA / "galeri24.json", G24_URL),
+            ("buyback", parse_buyback, DATA / "buyback.json", BUYBACK_URL)]
     stale = []
     today = dt.datetime.now(WIB).date().isoformat()
     for name, parser, path, url in jobs:
